@@ -86,6 +86,7 @@ class Renderer {
       const members = tree.membersOf(node);
       for (const member of members) {
         this.splitMates.set(member, members.length > 1 ? members.filter(m => m !== member) : []);
+        this.#ensureAddChildButton(member);
         if (member !== node) {
           this.#clearComputed(member);
         }
@@ -100,10 +101,11 @@ class Renderer {
     }
 
     // Tabs and groups that are not (or no longer) tree nodes.
-    for (const el of document.querySelectorAll("[ztt-depth], [ztt-has-children], [ztt-hidden], [ztt-twisty], [ztt-guides]")) {
+    for (const el of document.querySelectorAll("[ztt-depth], [ztt-has-children], [ztt-hidden], [ztt-twisty], [ztt-guides], :has(> .tab-stack > .tab-content > .ztt-add-child-button)")) {
       if (!info.has(el) && !(gBrowser.isTab(el) && info.has(tree.nodeOf(el)))) {
         this.#clearComputed(el);
         this.#removeDecorations(el);
+        el.querySelector(".ztt-add-child-button")?.remove();
       }
     }
   }
@@ -114,7 +116,7 @@ class Renderer {
       this.#clearComputed(el);
       this.#removeDecorations(el);
     }
-    for (const el of document.querySelectorAll(".ztt-twisty, .ztt-count, .ztt-guides")) {
+    for (const el of document.querySelectorAll(".ztt-twisty, .ztt-count, .ztt-guides, .ztt-add-child-button")) {
       el.remove();
     }
   }
@@ -124,6 +126,23 @@ class Renderer {
       el.removeAttribute(attr);
     }
     setDepthVar(el, 0);
+  }
+
+  #ensureAddChildButton(tab) {
+    const content = tab.querySelector(".tab-content");
+    if (!content || content.querySelector(".ztt-add-child-button")) {
+      return;
+    }
+    const button = document.createXULElement("image");
+    button.className = "ztt-add-child-button";
+    button.setAttribute("role", "button");
+    button.setAttribute("tooltiptext", "New Child Tab");
+    const closeButton = content.querySelector(".tab-close-button");
+    if (closeButton) {
+      closeButton.before(button);
+    } else {
+      content.append(button);
+    }
   }
 
   #removeDecorations(tab) {

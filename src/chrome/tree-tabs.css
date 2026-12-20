@@ -149,6 +149,34 @@
   display: block;
 }
 
+/* ----------------------------------------------------- add child tab button */
+
+.ztt-add-child-button {
+  display: none;
+  -moz-context-properties: fill, fill-opacity;
+  fill: currentColor;
+  list-style-image: url("chrome://browser/skin/zen-icons/plus.svg");
+  border-radius: var(--tab-border-radius, 8px);
+  padding: var(--tab-close-button-padding, 4px);
+  width: var(--size-item-medium, 24px);
+  height: var(--size-item-medium, 24px);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+:root[zen-sidebar-expanded="true"] #tabbrowser-tabs .tabbrowser-tab:not([pinned], [zen-empty-tab], [zen-glance-tab]):hover .ztt-add-child-button {
+  display: flex;
+}
+
+@media not (forced-colors) {
+  .ztt-add-child-button:hover {
+    background-color: color-mix(in srgb, currentColor 10%, transparent);
+  }
+  .ztt-add-child-button:hover:active {
+    background-color: color-mix(in srgb, currentColor 20%, transparent);
+  }
+}
+
 /* -------------------------------------------------- drop as child (drag) */
 
 :root[ztt-dropping-child] #zen-drag-indicator {

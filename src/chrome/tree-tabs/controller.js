@@ -17,6 +17,7 @@ const TAB_EVENTS = [
   "ZenTabRemovedFromSplit",
   "TabGroupRemoved",
   "SSTabRestoring",
+  "ZenURLBarClosed",
 ];
 
 class ZenTreeTabs {
@@ -29,6 +30,8 @@ class ZenTreeTabs {
   #pendingOpens = new Set();
   #pendingMoves = new Set();
   #pendingGrouped = new Set();
+  #pendingChildPrompt = null;
+  #closingSubtree = false;
   #cleanups = [];
   #stopped = false;
 
@@ -66,6 +69,7 @@ class ZenTreeTabs {
 
   uninit() {
     this.#stopped = true; // a flush still queued must not redecorate afterwards
+    this.#pendingChildPrompt = null;
     for (const cleanup of this.#cleanups.reverse()) {
       try {
         cleanup();
@@ -123,9 +127,17 @@ class ZenTreeTabs {
         this.store.restore(target);
         this.scheduleFlush();
         break;
+      case "ZenURLBarClosed":
+        if (
+          this.#pendingChildPrompt &&
+          window.gZenUIManager?.matchesCloseToken(this.#pendingChildPrompt.closeToken, event)
+        ) {
+          this.#pendingChildPrompt = null;
+        }
+        break;
       case "mousedown":
       case "click":
-        this.#onTwistyMouse(event);
+        this.#onTabButtonMouse(event);
         break;
     }
   }
@@ -136,19 +148,29 @@ class ZenTreeTabs {
     if (opener?.hasAttribute("zen-glance-tab")) {
       opener = gZenGlanceManager.getTabOrGlanceParent(opener);
     }
-    if (!opener || opener.closing || !tree.isNode(tab) || tab.hasAttribute(ATTR.parent)) {
+    let parent = null;
+    if (opener && !opener.closing) {
+      parent = tree.nodeOf(opener);
+    } else if (this.#pendingChildPrompt && !tab.hasAttribute(ATTR.parent)) {
+      parent = this.#pendingChildPrompt.parent;
+      this.#pendingChildPrompt = null;
+    }
+    if (!parent || !tree.isNode(tab) || tab.hasAttribute(ATTR.parent)) {
       return;
     }
-    const parent = tree.nodeOf(opener);
     if (!tree.isNode(parent) || parent.parentElement !== tab.parentElement) {
       return;
     }
+    this.#attachAsFirstChild(tab, parent);
+  }
+
+  #attachAsFirstChild(tab, parent) {
+    const tree = this.tree;
     tree.setParent(tab, parent);
     tree.setCollapsedAttr(parent, false);
-    // New children go to the end of the opener's subtree.
-    const last = tree.descendantsOf(parent).filter(n => n !== tab).at(-1) ?? parent;
-    if (tree.nextNode(last) !== tab) {
-      tree.moveNodesAfter([tab], last);
+    // Newer children open at the top of the parent's children (right after parent).
+    if (tree.nextNode(parent) !== tab) {
+      tree.moveNodesAfter([tab], parent);
     }
   }
 
@@ -173,6 +195,13 @@ class ZenTreeTabs {
       for (const member of others) {
         tree.setParentId(member, parentId);
         member.toggleAttribute(ATTR.collapsed, collapsed);
+      }
+    } else if (tab.hasAttribute(ATTR.collapsed)) {
+      if (!this.#closingSubtree) {
+        const descendants = tree.tabsOf(tree.descendantsOf(tab)).filter(t => t.isConnected && !t.closing);
+        if (descendants.length) {
+          this.#removeSubtreeTabs(descendants);
+        }
       }
     } else {
       tree.promoteChildren(tab);
@@ -227,13 +256,27 @@ class ZenTreeTabs {
     return !!active && active !== window && !!active.gZenTreeTabs;
   }
 
-  #onTwistyMouse(event) {
-    if (event.button !== 0) {
+  #onTabButtonMouse(event) {
+    if (event.button !== 0 || !isSidebarExpanded()) {
+      return;
+    }
+    const addButton = event.target.closest?.(".ztt-add-child-button");
+    if (addButton) {
+      const tab = addButton.closest?.(".tabbrowser-tab");
+      if (!tab) {
+        return;
+      }
+      // Keep the tab from being selected or dragged.
+      event.stopPropagation();
+      event.preventDefault();
+      if (event.type === "click") {
+        this.openChildTab(tab);
+      }
       return;
     }
     const tab = event.target.closest?.(`.tabbrowser-tab[${ATTR.twisty}]`);
     const icon = event.target.closest?.(".tab-icon-stack");
-    if (!tab || !icon || !tab.contains(icon) || !isSidebarExpanded()) {
+    if (!tab || !icon || !tab.contains(icon)) {
       return;
     }
     // Keep the tab from being selected or dragged.
@@ -304,6 +347,58 @@ class ZenTreeTabs {
   }
 
   // --------------------------------------------------------- user actions
+
+  /**
+   * Opens Zen's floating new-tab URL bar (when enabled) so the tab created on
+   * submit becomes the topmost child of `tab`'s node; otherwise opens a new
+   * child tab directly.
+   */
+  openChildTab(tab) {
+    const tree = this.tree;
+    const parent = tree.nodeOf(tab);
+    if (!tree.isNode(parent)) {
+      return null;
+    }
+    if (window.gZenUIManager?.handleNewTab) {
+      if (window.gURLBar?.hasAttribute("zen-newtab")) {
+        window.gURLBar._zenHandleUrlbarClose?.();
+        setTimeout(() => this.#openChildPrompt(parent), 0);
+        return null;
+      }
+      if (this.#openChildPrompt(parent)) {
+        return null;
+      }
+    }
+    return this.#createChildTabNow(parent, tab);
+  }
+
+  #openChildPrompt(parent) {
+    const closeToken = {};
+    this.#pendingChildPrompt = { parent, closeToken };
+    const handled = window.gZenUIManager.handleNewTab(false, false, "tab", false, closeToken);
+    if (!handled) {
+      if (this.#pendingChildPrompt?.closeToken === closeToken) {
+        this.#pendingChildPrompt = null;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  #createChildTabNow(parent, fallbackTab) {
+    const tree = this.tree;
+    const lead = tree.leadOf(parent) ?? fallbackTab;
+    const newTab = gBrowser.addTrustedTab(BROWSER_NEW_TAB_URL, {
+      userContextId: lead.userContextId,
+    });
+    if (newTab) {
+      this.#attachAsFirstChild(newTab, parent);
+      gBrowser.selectedTab = newTab;
+      gURLBar?.focus();
+      this.scheduleFlush();
+    }
+    return newTab;
+  }
 
   setCollapsed(node, collapsed) {
     const tree = this.tree;
@@ -392,8 +487,17 @@ class ZenTreeTabs {
     }
   }
 
+  #removeSubtreeTabs(tabs) {
+    this.#closingSubtree = true;
+    try {
+      gBrowser.removeTabs(tabs);
+    } finally {
+      this.#closingSubtree = false;
+    }
+  }
+
   closeTree(node) {
-    gBrowser.removeTabs(this.tree.tabsOf(this.tree.subtreeOf(node)));
+    this.#removeSubtreeTabs(this.tree.tabsOf(this.tree.subtreeOf(node)));
   }
 
   closeChildren(node) {
