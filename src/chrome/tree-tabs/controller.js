@@ -32,6 +32,7 @@ class ZenTreeTabs {
   #pendingGrouped = new Set();
   #pendingChildPrompt = null;
   #closingSubtree = false;
+  #collapseAnimations = new WeakMap();
   #cleanups = [];
   #stopped = false;
 
@@ -70,6 +71,9 @@ class ZenTreeTabs {
   uninit() {
     this.#stopped = true; // a flush still queued must not redecorate afterwards
     this.#pendingChildPrompt = null;
+    for (const el of this.tree.allNodes()) {
+      this.#collapseAnimations.get(el)?.cancel();
+    }
     for (const cleanup of this.#cleanups.reverse()) {
       try {
         cleanup();
@@ -405,11 +409,14 @@ class ZenTreeTabs {
     if (collapsed === tree.isCollapsed(node)) {
       return;
     }
-    if (collapsed && tree.isAncestor(node, this.nodeOf(gBrowser.selectedTab))) {
-      gBrowser.selectedTab = tree.leadOf(node);
-    }
-    tree.setCollapsedAttr(node, collapsed);
-    this.rebuild();
+    const sectionNodes = [...(node.parentElement?.children ?? [])].filter(el => tree.isNode(el));
+    this.#animateToggle(sectionNodes, () => {
+      if (collapsed && tree.isAncestor(node, this.nodeOf(gBrowser.selectedTab))) {
+        gBrowser.selectedTab = tree.leadOf(node);
+      }
+      tree.setCollapsedAttr(node, collapsed);
+      this.rebuild();
+    });
   }
 
   toggleCollapsed(node) {
@@ -419,23 +426,96 @@ class ZenTreeTabs {
   setAllCollapsed(collapsed) {
     const tree = this.tree;
     const selected = this.nodeOf(gBrowser.selectedTab);
-    for (const node of tree.allNodes()) {
-      if (node.hasAttribute(ATTR.hasChildren)) {
-        if (collapsed && tree.isAncestor(node, selected) && !tree.parentOf(node)) {
-          gBrowser.selectedTab = tree.leadOf(node);
+    this.#animateToggle(tree.allNodes(), () => {
+      for (const node of tree.allNodes()) {
+        if (node.hasAttribute(ATTR.hasChildren)) {
+          if (collapsed && tree.isAncestor(node, selected) && !tree.parentOf(node)) {
+            gBrowser.selectedTab = tree.leadOf(node);
+          }
+          tree.setCollapsedAttr(node, collapsed);
         }
-        tree.setCollapsedAttr(node, collapsed);
       }
-    }
-    this.rebuild();
+      this.rebuild();
+    });
   }
 
   #expandAncestors(node) {
     const tree = this.tree;
-    for (let p = tree.parentOf(node), i = 0; p && i < MAX_DEPTH_WALK; p = tree.parentOf(p), i++) {
-      tree.setCollapsedAttr(p, false);
+    const sectionNodes = [...(node.parentElement?.children ?? [])].filter(el => tree.isNode(el));
+    this.#animateToggle(sectionNodes, () => {
+      for (let p = tree.parentOf(node), i = 0; p && i < MAX_DEPTH_WALK; p = tree.parentOf(p), i++) {
+        tree.setCollapsedAttr(p, false);
+      }
+      this.rebuild();
+    });
+  }
+
+  #animateToggle(nodes, applyChange) {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      applyChange();
+      return;
     }
-    this.rebuild();
+    const visibleBefore = new Map();
+    const hiddenBefore = new Set();
+    for (const el of nodes) {
+      if (!el.isConnected) {
+        continue;
+      }
+      this.#collapseAnimations.get(el)?.cancel();
+      this.#collapseAnimations.delete(el);
+      if (el.hasAttribute(ATTR.hidden)) {
+        hiddenBefore.add(el);
+      } else {
+        visibleBefore.set(el, el.getBoundingClientRect().top);
+      }
+    }
+
+    applyChange();
+
+    const timing = { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "none" };
+    const startAnim = (el, keyframes) => {
+      if (typeof el.animate !== "function") {
+        return;
+      }
+      const anim = el.animate(keyframes, timing);
+      this.#collapseAnimations.set(el, anim);
+      anim.finished.then(() => {
+        if (this.#collapseAnimations.get(el) === anim) {
+          this.#collapseAnimations.delete(el);
+        }
+      }, () => {});
+    };
+
+    // Pass 1: measure all new positions before starting compositor animations.
+    const moved = [];
+    const revealed = [];
+    for (const el of nodes) {
+      if (!el.isConnected || el.hasAttribute(ATTR.hidden)) {
+        continue;
+      }
+      if (hiddenBefore.has(el)) {
+        revealed.push(el);
+      } else if (visibleBefore.has(el)) {
+        const deltaY = visibleBefore.get(el) - el.getBoundingClientRect().top;
+        if (Math.abs(deltaY) >= 0.5) {
+          moved.push([el, deltaY]);
+        }
+      }
+    }
+
+    // Pass 2: launch animations.
+    for (const el of revealed) {
+      startAnim(el, [
+        { opacity: 0, transform: "translateY(-6px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ]);
+    }
+    for (const [el, deltaY] of moved) {
+      startAnim(el, [
+        { transform: `translateY(${deltaY}px)` },
+        { transform: "translateY(0)" },
+      ]);
+    }
   }
 
   /** "Nest Under Sibling Above": `node` becomes the last child of its previous sibling. */
