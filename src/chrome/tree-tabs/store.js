@@ -7,10 +7,15 @@ class Store {
   /** tab -> last persisted state string, to only write/broadcast changes. */
   #saved = new WeakMap();
   #onRemoteChange;
+  #onLocalChange;
 
-  /** @param onRemoteChange called when another window changed one of our tabs. */
-  constructor(onRemoteChange) {
+  /**
+   * @param onRemoteChange called when another window changed one of our tabs.
+   * @param onLocalChange called when local tree state changed and was persisted.
+   */
+  constructor(onRemoteChange, onLocalChange) {
     this.#onRemoteChange = onRemoteChange;
+    this.#onLocalChange = onLocalChange;
   }
 
   /** Serialized links of a tab ("" when it has none). */
@@ -42,19 +47,25 @@ class Store {
 
   /** Saves and broadcasts every tab whose links changed. */
   persistAll() {
+    let changed = false;
     for (const tab of gBrowser.tabs) {
-      this.#persist(tab);
+      if (this.#persist(tab)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.#onLocalChange?.();
     }
   }
 
   #persist(tab) {
     const value = this.stateOf(tab);
     if (this.#saved.get(tab) === value) {
-      return;
+      return false;
     }
     this.#saved.set(tab, value);
     if (tab.closing) {
-      return;
+      return false;
     }
     if (value) {
       SessionStore.setCustomTabValue(tab, STORE_KEY, value);
@@ -64,6 +75,7 @@ class Store {
     for (const mirror of this.#mirrorsOf(tab)) {
       mirror.ownerDocument.defaultView.gZenTreeTabs.receiveState(mirror, value);
     }
+    return true;
   }
 
   /** Copies a tab's links from its mirror in another window, if any. */
@@ -72,6 +84,14 @@ class Store {
       this.#applyState(tab, mirror.ownerDocument.defaultView.gZenTreeTabs.stateOf(mirror));
       return;
     }
+  }
+
+  /** Applies incoming cross-device sync state without triggering local sync upload. */
+  applyRemoteSync(tab, value) {
+    if (this.stateOf(tab) !== value) {
+      this.#applyState(tab, value);
+    }
+    this.#persist(tab);
   }
 
   /** Another window changed the mirrored copy of `tab`. */

@@ -10,6 +10,7 @@
  *   tree-tabs/tree.js        the tree model: nodes, links, queries, edits
  *   tree-tabs/render.js      depth, visibility, twisty, badge, guide lines
  *   tree-tabs/store.js       session persistence and window sync
+ *   tree-tabs/sync.js        Mozilla Sync integration for Zen Spaces
  *   tree-tabs/dnd.js         drop-as-child for Zen's drag and drop
  *   tree-tabs/ui.js          context menu and keyboard shortcuts
  *   tree-tabs/controller.js  tab events, tree edits, user actions
@@ -21,7 +22,7 @@
   if (window.gZenTreeTabs) {
     return;
   }
-  const PARTS = ["common", "tree", "render", "store", "dnd", "ui", "controller"];
+  const PARTS = ["common", "tree", "render", "store", "sync", "dnd", "ui", "controller"];
 
   const scriptURL = Components.stack.filename;
   const sibling = path => {

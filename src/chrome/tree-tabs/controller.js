@@ -23,7 +23,8 @@ const TAB_EVENTS = [
 class ZenTreeTabs {
   tree = new Tree();
   renderer = new Renderer(this.tree);
-  store = new Store(() => this.scheduleFlush());
+  store = new Store(() => this.scheduleFlush(), () => this.sync.notifyLocalChange());
+  sync = new TreeSync();
   dnd = new DragAndDrop(this.tree, () => this.scheduleFlush());
 
   #flushQueued = false;
@@ -54,6 +55,7 @@ class ZenTreeTabs {
         window.removeEventListener("click", this, true);
       },
       this.dnd.attach(),
+      this.sync.attach(),
       createTreeMenu(this),
       createShortcuts(this)
     );
@@ -94,7 +96,9 @@ class ZenTreeTabs {
     const target = event.target;
     switch (event.type) {
       case "TabOpen":
-        this.#pendingOpens.add(target);
+        if (!this.sync.isApplying) {
+          this.#pendingOpens.add(target);
+        }
         this.scheduleFlush();
         break;
       case "TabClose":
@@ -104,7 +108,7 @@ class ZenTreeTabs {
       case "TabUngrouped":
       case "ZenSplitViewTabsSplit":
       case "ZenTabRemovedFromSplit":
-        if (!this.tree.internalMoves && !this.#isMirroredChange()) {
+        if (!this.tree.internalMoves && !this.#isMirroredChange() && !this.sync.isApplying) {
           this.#pendingMoves.add(target);
         }
         this.scheduleFlush();
@@ -155,7 +159,7 @@ class ZenTreeTabs {
     let parent = null;
     if (opener && !opener.closing) {
       parent = tree.nodeOf(opener);
-    } else if (this.#pendingChildPrompt && !tab.hasAttribute(ATTR.parent)) {
+    } else if (this.#pendingChildPrompt && !this.sync.isApplying && !tab.hasAttribute(ATTR.parent)) {
       parent = this.#pendingChildPrompt.parent;
       this.#pendingChildPrompt = null;
     }
@@ -597,6 +601,65 @@ class ZenTreeTabs {
   /** Called by another window when the mirrored copy of `tab` changed. */
   receiveState(tab, value) {
     this.store.receive(tab, value);
+  }
+
+  /** Called by cross-device Mozilla Sync with `tab`'s serialized tree state. */
+  receiveSyncState(tab, value) {
+    this.store.applyRemoteSync(tab, value);
+  }
+
+  /** Ensures every synced subtree sits contiguously after its parent and re-renders. */
+  reconcileSyncedTrees() {
+    const tree = this.tree;
+    const nodes = tree.allNodes();
+    const childrenByParent = new Map();
+    const visited = new Set();
+    for (const node of nodes) {
+      const parent = tree.parentOf(node);
+      if (parent && parent.parentElement === node.parentElement) {
+        let list = childrenByParent.get(parent);
+        if (!list) {
+          list = [];
+          childrenByParent.set(parent, list);
+        }
+        list.push(node);
+      }
+    }
+    const placeSubtree = parent => {
+      if (visited.has(parent)) {
+        return;
+      }
+      visited.add(parent);
+      const order = [];
+      const collect = p => {
+        for (const child of childrenByParent.get(p) ?? []) {
+          if (visited.has(child)) {
+            continue;
+          }
+          visited.add(child);
+          order.push(child);
+          collect(child);
+        }
+      };
+      collect(parent);
+      if (order.length) {
+        const expectedInPlace = order.every((d, i) => tree.nextNode(i ? order[i - 1] : parent) === d);
+        if (!expectedInPlace) {
+          tree.moveNodesAfter(order, parent);
+        }
+      }
+    };
+    for (const node of nodes) {
+      if (!tree.parentOf(node)) {
+        placeSubtree(node);
+      }
+    }
+    for (const node of nodes) {
+      if (!visited.has(node)) {
+        placeSubtree(node);
+      }
+    }
+    this.rebuild();
   }
 
   stateOf(tab) {
