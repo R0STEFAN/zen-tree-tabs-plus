@@ -51,11 +51,18 @@ class DragAndDrop {
       self.#setTarget(null);
       return handle_dragend.call(this, event);
     };
+    // Zen's handle_drop_transition computes translateY from pre-drop DOM indexes
+    // (ignoring ztt-hidden collapsed tabs and the subtree move that #onNodeMoved
+    // performs right after), which shoots dropped tabs upward before sliding back.
+    // Firefox's own #animateDrop(rectsBeforeDrop) handles the drop FLIP smoothly
+    // in requestAnimationFrame after our microtask flush has settled the tree.
+    dnd.handle_drop_transition = function () {};
     return () => {
       // The originals live on the prototype.
       delete dnd.handle_dragover;
       delete dnd.handle_drop;
       delete dnd.handle_dragend;
+      delete dnd.handle_drop_transition;
       this.#setTarget(null);
     };
   }
